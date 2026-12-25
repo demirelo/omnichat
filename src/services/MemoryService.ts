@@ -1,89 +1,62 @@
+import type { CapturedMessage } from '../../shared/api';
 
-export interface Message {
-    id: string;
-    platform: string;
-    content: string;
-    timestamp: number;
-    sender?: string;
-}
+const STORAGE_KEY = 'omnichat_memory';
+const MAX_MESSAGES = 100;
+const MAX_LENGTH = 4000;
+const SAVE_DELAY_MS = 500;
 
-export interface UserProfile {
-    facts: string[];
-    preferences: Record<string, any>;
-}
+const isMessage = (value: unknown): value is CapturedMessage => {
+    const message = value as Partial<CapturedMessage> | null;
+    return typeof message?.platform === 'string' && typeof message.content === 'string';
+};
 
-class MemoryService {
-    private messages: Message[] = [];
-    private userProfile: UserProfile = {
-        facts: [],
-        preferences: {}
-    };
-    private readonly MAX_HISTORY = 100;
+/** Keeps the most recent messages seen in the services, for "Catch Up". */
+export class MemoryService {
+    private messages: CapturedMessage[] = [];
+    private saveTimer: ReturnType<typeof setTimeout> | undefined;
 
-    constructor() {
-        this.load();
-    }
-
-    private load() {
+    constructor(private readonly storage: Storage) {
         try {
-            const saved = localStorage.getItem('omnichat_memory');
-            if (saved) {
-                const data = JSON.parse(saved);
-                this.messages = data.messages || [];
-                this.userProfile = data.userProfile || { facts: [], preferences: {} };
+            const saved = JSON.parse(storage.getItem(STORAGE_KEY) ?? '{}');
+            if (Array.isArray(saved?.messages)) {
+                this.messages = saved.messages.filter(isMessage).slice(-MAX_MESSAGES);
             }
-        } catch (e) {
-            console.error('Failed to load memory', e);
+        } catch (error) {
+            console.error('Failed to load memory', error);
         }
     }
 
-    private save() {
-        try {
-            localStorage.setItem('omnichat_memory', JSON.stringify({
-                messages: this.messages,
-                userProfile: this.userProfile
-            }));
-        } catch (e) {
-            console.error('Failed to save memory', e);
-        }
+    public addMessage(platform: string, content: string) {
+        const text = content.trim().slice(0, MAX_LENGTH);
+        // A page shows its old messages again each time it loads, so skip the ones already stored.
+        if (!text || this.messages.some((m) => m.platform === platform && m.content === text)) return;
+
+        this.messages = [...this.messages, { platform, content: text }].slice(-MAX_MESSAGES);
+        this.saveTimer ??= setTimeout(() => this.flush(), SAVE_DELAY_MS);
     }
 
-    public addMessage(platform: string, content: string, sender?: string) {
-        const msg: Message = {
-            id: crypto.randomUUID(),
-            platform,
-            content,
-            timestamp: Date.now(),
-            sender
-        };
-
-        this.messages.push(msg);
-        if (this.messages.length > this.MAX_HISTORY) {
-            this.messages.shift();
-        }
-        this.save();
-        return msg;
+    public getMessages(): CapturedMessage[] {
+        return this.messages;
     }
 
-    public getRecentMessages(limit: number = 20): Message[] {
-        return this.messages.slice(-limit);
-    }
-
-    public addUserFact(fact: string) {
-        if (!this.userProfile.facts.includes(fact)) {
-            this.userProfile.facts.push(fact);
-            this.save();
-        }
-    }
-
-    public getUserProfile(): UserProfile {
-        return this.userProfile;
-    }
-
-    public clearHistory() {
+    public clear() {
+        clearTimeout(this.saveTimer);
+        this.saveTimer = undefined;
         this.messages = [];
-        this.save();
+        this.storage.removeItem(STORAGE_KEY);
+    }
+
+    /** Writes now. A chat can add many messages at once, so normal writes wait and go together. */
+    public flush() {
+        clearTimeout(this.saveTimer);
+        this.saveTimer = undefined;
+        try {
+            this.storage.setItem(STORAGE_KEY, JSON.stringify({ messages: this.messages }));
+        } catch (error) {
+            console.error('Failed to save memory', error);
+        }
     }
 }
 
-export const memoryService = new MemoryService();
+export const memoryService = new MemoryService(window.localStorage);
+window.addEventListener('pagehide', () => memoryService.flush());

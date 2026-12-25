@@ -3,85 +3,63 @@ import { Sidebar } from './components/Sidebar';
 import { Layout } from './components/Layout';
 import { ServiceView } from './components/ServiceView';
 import { AIAssistant } from './components/AIAssistant';
+import { SettingsModal } from './components/SettingsModal';
+import { SERVICES, type ServiceId } from '../shared/services';
+import type { PublicSettings, SettingsUpdate } from '../shared/api';
+import { forgetLegacySettings } from './services/legacySettings';
+import { memoryService } from './services/MemoryService';
 
-import { SettingsModal, type UserSettings } from './components/SettingsModal';
+export type View = ServiceId | 'ai';
 
-const services = [
-  { id: 'slack', url: 'https://app.slack.com/client', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' },
-  { id: 'discord', url: 'https://discord.com/app', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' },
-  { id: 'telegram', url: 'https://web.telegram.org/k/', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' },
-  { id: 'gmail', url: 'https://mail.google.com/mail/u/0/', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' },
-];
-
-const DEFAULT_SETTINGS: UserSettings = {
-  userName: '',
-  openaiKey: '',
-  geminiKey: ''
-};
-
-function App() {
-  const [activeService, setActiveService] = React.useState('slack');
+function App({ initialSettings }: { initialSettings: PublicSettings }) {
+  const [activeView, setActiveView] = React.useState<View>('slack');
   const [isSettingsOpen, setIsSettingsOpen] = React.useState(false);
-  const [userSettings, setUserSettings] = React.useState<UserSettings>(() => {
-    const saved = localStorage.getItem('omnichat_settings');
-    return saved ? JSON.parse(saved) : DEFAULT_SETTINGS;
-  });
+  const [settings, setSettings] = React.useState(initialSettings);
+  const [unreadCounts, setUnreadCounts] = React.useState<Partial<Record<ServiceId, number>>>({});
 
-  const handleSaveSettings = (newSettings: UserSettings) => {
-    setUserSettings(newSettings);
-    localStorage.setItem('omnichat_settings', JSON.stringify(newSettings));
-    // Sync key to main process for context menu
-    window.ipcRenderer.setGeminiKey(newSettings.geminiKey);
+  const handleSaveSettings = async (update: SettingsUpdate) => {
+    const result = await window.omnichat.saveSettings(update);
+    if (update.geminiKey !== undefined) forgetLegacySettings(window.localStorage);
+    setSettings(result.settings);
+    return result;
   };
 
-  // Initial sync
-  React.useEffect(() => {
-    if (userSettings.geminiKey) {
-      window.ipcRenderer.setGeminiKey(userSettings.geminiKey);
-    }
+  const handleUnreadUpdate = React.useCallback((id: ServiceId, count: number) => {
+    setUnreadCounts(prev => (prev[id] === count ? prev : { ...prev, [id]: count }));
   }, []);
-
-  const [unreadCounts, setUnreadCounts] = React.useState<Record<string, number>>({});
-
-  const handleUnreadUpdate = (id: string, count: number) => {
-    setUnreadCounts(prev => {
-      if (prev[id] === count) return prev;
-      return { ...prev, [id]: count };
-    });
-  };
 
   return (
     <Layout
       sidebar={
         <Sidebar
-          activeService={activeService}
-          onServiceChange={setActiveService}
+          activeView={activeView}
+          onViewChange={setActiveView}
           onOpenSettings={() => setIsSettingsOpen(true)}
           unreadCounts={unreadCounts}
         />
       }
     >
-      {activeService === 'ai' ? (
-        <AIAssistant userName={userSettings.userName} apiKey={userSettings.geminiKey} />
-      ) : (
-        services.map((service) => (
-          <ServiceView
-            key={service.id}
-            id={service.id}
-            url={service.url}
-            isActive={activeService === service.id}
-            userAgent={service.userAgent}
-            onUnreadUpdate={handleUnreadUpdate}
-          />
-        ))
-      )}
+      {/* All views stay mounted. If a view is removed, its page loads again and its chat is lost. */}
+      {SERVICES.map((service) => (
+        <ServiceView
+          key={service.id}
+          service={service}
+          isActive={activeView === service.id}
+          onUnreadUpdate={handleUnreadUpdate}
+        />
+      ))}
+      <div className={`absolute inset-0 pt-8 ${activeView === 'ai' ? 'z-10 visible' : 'z-0 invisible'}`}>
+        <AIAssistant userName={settings.userName} hasApiKey={settings.hasGeminiKey} />
+      </div>
 
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-        onSave={handleSaveSettings}
-        initialSettings={userSettings}
-      />
+      {isSettingsOpen && (
+        <SettingsModal
+          settings={settings}
+          onClose={() => setIsSettingsOpen(false)}
+          onSave={handleSaveSettings}
+          onClearMessages={() => memoryService.clear()}
+        />
+      )}
     </Layout>
   );
 }

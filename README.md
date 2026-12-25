@@ -1,13 +1,13 @@
 # OmniChat
 
-OmniChat is a "MacOS native-like" application that unifies your messaging experience. It aggregates **Slack**, **Discord**, and **Telegram** into a single, sleek interface, allowing you to switch between services seamlessly without cluttering your desktop with multiple windows.
+OmniChat is a "MacOS native-like" application that unifies your messaging experience. It aggregates **Slack**, **Discord**, **Telegram** and **Gmail** into a single, sleek interface, allowing you to switch between services seamlessly without cluttering your desktop with multiple windows.
 
-Beyond just aggregation, OmniChat integrates a powerful **AI Assistant** powered by Google's **Gemini 2.5 Flash Lite**, offering advanced features like in-context message refinement and a dedicated chat interface.
+Beyond just aggregation, OmniChat integrates a powerful **AI Assistant** powered by Google's **Gemini 3.1 Flash-Lite**, offering advanced features like in-context message refinement and a dedicated chat interface.
 
 ## Features
 
 ### 1. Unified Messaging Interface
-- **All-in-One**: Access Slack, Discord, and Telegram from a single window.
+- **All-in-One**: Access Slack, Discord, Telegram and Gmail from a single window.
 - **Sidebar Navigation**: Switch between services instantly with a click.
 - **Session Persistence**: Stay logged in across app restarts.
 
@@ -17,13 +17,21 @@ Beyond just aggregation, OmniChat integrates a powerful **AI Assistant** powered
 - **Smooth Animations**: Polished transitions and hover effects.
 
 ### 3. Advanced AI Integration (Gemini)
-- **General Chat**: A dedicated AI Assistant panel powered by **Gemini 2.5 Flash Lite** for high-speed queries and assistance.
+- **General Chat**: A dedicated AI Assistant panel powered by **Gemini 3.1 Flash-Lite** for high-speed queries and assistance.
 - **"Refine with AI"**: Right-click on any text input in your messaging apps to instantly polish, fix grammar, or rewrite your message using AI.
-- **Secure**: Your API keys are stored locally on your device.
+- **Catch Up**: Get a summary of the messages that you received recently.
 
 ### 4. Smart Notifications
 - **Unified Badges**: See unread counts for all services directly in the sidebar.
 - **Advanced Polling**: Intelligent detection ensures accurate unread counts for Telegram, even when the window title doesn't update.
+
+## Privacy and Security
+
+- The operating system encrypts your Gemini API key (Keychain on macOS). The key never goes to the app window or to a messaging page. If the computer has no secure storage, OmniChat keeps the key only until you quit.
+- OmniChat keeps the 100 newest messages that it sees, as plain text on your computer. To delete them, open **Settings** and click **Delete saved messages**.
+- **Catch Up** sends up to 50 of these messages to Gemini. **Refine with AI** sends the text that you select. OmniChat sends nothing to Gemini until you use one of these functions or the AI chat.
+- Links in a messaging app open in your browser. Sign-in pages stay in OmniChat.
+- Each service has its own session. A service can use notifications, the camera, the microphone, the clipboard and full screen. OmniChat refuses all other permissions.
 
 ## Technical Stack
 
@@ -36,7 +44,7 @@ Beyond just aggregation, OmniChat integrates a powerful **AI Assistant** powered
 ## Getting Started
 
 ### Prerequisites
-- Node.js installed.
+- Node.js 22.12 or later.
 - A Google Gemini API Key (get one from Google AI Studio).
 
 ### Installation
@@ -57,6 +65,17 @@ Beyond just aggregation, OmniChat integrates a powerful **AI Assistant** powered
    ```bash
    npm run build
    ```
+
+### Checks
+
+`npm run check` does the type check, the lint, the tests and a build. The same checks run on GitHub for each pull request.
+
+| Folder | Contents |
+| --- | --- |
+| `electron/` | Main process: windows, settings and calls to Gemini |
+| `shared/` | List of services and the rules for links |
+| `src/` | The app window (React) |
+| `tests/` | Tests |
 
 ## About
 

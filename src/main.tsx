@@ -1,15 +1,20 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
-import App from './App.tsx'
+import App from './App'
 import './index.css'
+import { loadSettings } from './services/legacySettings'
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
-)
+const root = ReactDOM.createRoot(document.getElementById('root')!)
 
-// Use contextBridge
-window.ipcRenderer.on('main-process-message', (_event, message) => {
-  console.log(message)
-})
+loadSettings(window.omnichat, window.localStorage)
+  .catch((error: unknown) => {
+    console.error('Failed to load settings', error)
+    return { userName: '', hasGeminiKey: false }
+  })
+  .then((settings) => {
+    root.render(
+      <React.StrictMode>
+        <App initialSettings={settings} />
+      </React.StrictMode>,
+    )
+  })

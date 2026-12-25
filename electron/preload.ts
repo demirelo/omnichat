@@ -1,24 +1,12 @@
-import { ipcRenderer, contextBridge } from 'electron'
+import { contextBridge, ipcRenderer } from 'electron'
+import type { OmniChatApi } from '../shared/api'
 
-// --------- Expose some API to the Renderer process ---------
-contextBridge.exposeInMainWorld('ipcRenderer', {
-  on(...args: Parameters<typeof ipcRenderer.on>) {
-    const [channel, listener] = args
-    return ipcRenderer.on(channel, (event, ...args) => listener(event, ...args))
-  },
-  off(...args: Parameters<typeof ipcRenderer.off>) {
-    const [channel, ...omit] = args
-    return ipcRenderer.off(channel, ...omit)
-  },
-  send(...args: Parameters<typeof ipcRenderer.send>) {
-    const [channel, ...omit] = args
-    return ipcRenderer.send(channel, ...omit)
-  },
-  invoke(...args: Parameters<typeof ipcRenderer.invoke>) {
-    const [channel, ...omit] = args
-    return ipcRenderer.invoke(channel, ...omit)
-  },
+// Expose these four calls only, never ipcRenderer itself.
+const api: OmniChatApi = {
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  saveSettings: (update) => ipcRenderer.invoke('settings:save', update),
+  chat: (turns) => ipcRenderer.invoke('ai:chat', turns),
+  summarize: (messages) => ipcRenderer.invoke('ai:summarize', messages),
+}
 
-  // Custom APIs
-  setGeminiKey: (key: string) => ipcRenderer.invoke('set-gemini-key', key),
-})
+contextBridge.exposeInMainWorld('omnichat', api)
