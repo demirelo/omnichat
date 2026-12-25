@@ -1,28 +1,85 @@
-import { app, BrowserWindow, ipcMain, Menu, MenuItem, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, MenuItem, safeStorage, session, shell } from 'electron'
+import type { IpcMainInvokeEvent, Session, WebContents } from 'electron'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { GoogleGenerativeAI } from '@google/generative-ai'
+import { canOpenExternally, decideNavigation, isServiceUrl } from '../shared/navigation'
+import { partitionFor, SERVICES, type Service } from '../shared/services'
+import { AIService } from './ai'
+import { SettingsStore } from './settings'
+import { parseMessages, parseSettingsUpdate, parseTurns } from './validate'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
-process.env.APP_ROOT = path.join(__dirname, '..')
+const APP_ROOT = path.join(__dirname, '..')
 
-export const VITE_DEV_SERVER_URL = process.env['VITE_DEV_SERVER_URL']
-export const MAIN_DIST = path.join(process.env.APP_ROOT, 'dist-electron')
-export const RENDERER_DIST = path.join(process.env.APP_ROOT, 'dist')
+const VITE_DEV_SERVER_URL = process.env['VITE_DEV_SERVER_URL']
+const RENDERER_DIST = path.join(APP_ROOT, 'dist')
 
-process.env.VITE_PUBLIC = VITE_DEV_SERVER_URL ? path.join(process.env.APP_ROOT, 'public') : RENDERER_DIST
+// The permissions that the messaging apps need for calls, alerts and copy.
+const ALLOWED_PERMISSIONS = new Set([
+  'notifications',
+  'media',
+  'fullscreen',
+  'clipboard-read',
+  'clipboard-sanitized-write',
+])
 
-let win: BrowserWindow | null
-let geminiApiKey: string | null = null
+let win: BrowserWindow | null = null
+const servicesBySession = new Map<Session, Service>()
 
-ipcMain.handle('set-gemini-key', (_, key: string) => {
-  geminiApiKey = key
-})
+const openExternal = (url: string) => {
+  if (canOpenExternally(url)) void shell.openExternal(url)
+}
+
+// The services refuse browsers they don't know, so remove the Electron and app names.
+app.userAgentFallback = app.userAgentFallback
+  .split(' ')
+  .filter((part) => !part.startsWith('Electron/') && !part.toLowerCase().startsWith(`${app.name.toLowerCase()}/`))
+  .join(' ')
+
+function prepareServiceSessions() {
+  for (const service of SERVICES) {
+    const serviceSession = session.fromPartition(partitionFor(service.id))
+    servicesBySession.set(serviceSession, service)
+    serviceSession.setPermissionRequestHandler((_contents, permission, callback, details) => {
+      callback(ALLOWED_PERMISSIONS.has(permission) && isServiceUrl(service, details.requestingUrl))
+    })
+    serviceSession.setPermissionCheckHandler(
+      (_contents, permission, origin) => ALLOWED_PERMISSIONS.has(permission) && isServiceUrl(service, origin),
+    )
+  }
+}
+
+function registerIpc() {
+  const settings = new SettingsStore(path.join(app.getPath('userData'), 'settings.json'), {
+    // On Linux without a keyring, Electron "encrypts" with a fixed password. That isn't secure storage.
+    isAvailable: () =>
+      safeStorage.isEncryptionAvailable() &&
+      (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
+    encrypt: (plain) => safeStorage.encryptString(plain),
+    decrypt: (encrypted) => safeStorage.decryptString(encrypted),
+  })
+  const ai = new AIService(
+    () => settings.getGeminiKey(),
+    () => settings.getPublic().userName,
+  )
+
+  const handle = (channel: string, run: (payload: unknown) => unknown) =>
+    ipcMain.handle(channel, (event: IpcMainInvokeEvent, payload: unknown) => {
+      if (event.senderFrame !== win?.webContents.mainFrame) throw new Error('Request refused')
+      return run(payload)
+    })
+
+  handle('settings:get', () => settings.getPublic())
+  handle('settings:save', (payload) => settings.save(parseSettingsUpdate(payload)))
+  handle('ai:chat', (payload) => ai.chat(parseTurns(payload)))
+  handle('ai:summarize', (payload) => ai.summarize(parseMessages(payload)))
+  return ai
+}
 
 function createWindow() {
   win = new BrowserWindow({
-    icon: path.join(process.env.VITE_PUBLIC, 'electron-vite.svg'),
+    icon: path.join(VITE_DEV_SERVER_URL ? path.join(APP_ROOT, 'public') : RENDERER_DIST, 'electron-vite.svg'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.mjs'),
       webviewTag: true,
@@ -32,133 +89,92 @@ function createWindow() {
     width: 1200,
     height: 800,
   })
-
-  // Handle links opening from the main window (renderer)
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https:') || url.startsWith('http:')) {
-      shell.openExternal(url)
-    }
-    return { action: 'deny' }
+  win.on('closed', () => {
+    win = null
   })
 
-  win.webContents.on('did-finish-load', () => {
-    win?.webContents.send('main-process-message', (new Date).toLocaleString())
+  // The window shows only the app itself. All other pages go in the browser.
+  win.webContents.on('will-navigate', (event, url) => {
+    if (VITE_DEV_SERVER_URL && url.startsWith(VITE_DEV_SERVER_URL)) return
+    event.preventDefault()
+    openExternal(url)
+  })
+
+  win.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+    delete webPreferences.preload
+    webPreferences.nodeIntegration = false
+    webPreferences.contextIsolation = true
+    webPreferences.sandbox = true
+    const service = SERVICES.find(({ id }) => params.partition === partitionFor(id))
+    if (!service || !isServiceUrl(service, params.src)) event.preventDefault()
   })
 
   if (VITE_DEV_SERVER_URL) {
-    win.loadURL(VITE_DEV_SERVER_URL)
+    void win.loadURL(VITE_DEV_SERVER_URL)
   } else {
-    win.loadFile(path.join(RENDERER_DIST, 'index.html'))
+    void win.loadFile(path.join(RENDERER_DIST, 'index.html'))
   }
 }
 
-// Handle Context Menu for WebViews
-app.on('web-contents-created', (_, contents) => {
-  // Handle links opening from webviews
-  contents.setWindowOpenHandler(({ url }) => {
-    console.log('setWindowOpenHandler triggered with URL:', url)
-    if (url.startsWith('https:') || url.startsWith('http:')) {
-      console.log('Opening in external browser:', url)
-      shell.openExternal(url)
-    }
-    return { action: 'deny' }
+async function refineSelection(ai: AIService, contents: WebContents, text: string) {
+  const result = await ai.refine(text)
+  if (contents.isDestroyed()) return
+  if (result.ok) {
+    await contents.insertText(result.text)
+  } else if (win) {
+    await dialog.showMessageBox(win, { type: 'warning', message: 'Refine with AI did not work', detail: result.error })
+  }
+}
+
+function setUpWebview(contents: WebContents, ai: AIService) {
+  const service = servicesBySession.get(contents.session)
+  if (!service) return
+
+  contents.on('will-navigate', (event, url) => {
+    const decision = decideNavigation(service, contents.getURL(), url)
+    if (decision === 'allow') return
+    event.preventDefault()
+    if (decision === 'external') openExternal(url)
   })
 
-  if (contents.getType() === 'webview') {
-    // Handle navigation within webview (e.g., clicking links)
-    contents.on('will-navigate', (event, url) => {
-      console.log('will-navigate triggered:', url)
-
-      // Get the current URL
-      const currentURL = contents.getURL()
-      console.log('Current URL:', currentURL)
-
-      // If the URL is absolute (starts with http/https), check if we should open externally
-      if (url.startsWith('http://') || url.startsWith('https://')) {
-        try {
-          const currentDomain = new URL(currentURL).hostname
-          const targetDomain = new URL(url).hostname
-
-          console.log('Current domain:', currentDomain, 'Target domain:', targetDomain)
-
-          // Open ALL external links in browser, including same-domain links that go outside the app
-          // Only allow navigation if it's the initial load or to the same base path
-          const isInitialLoad = !currentURL || currentURL === 'about:blank'
-          const isSameDomain = currentDomain === targetDomain
-          const isAppPath = isSameDomain && (
-            url.includes('/client') || // Slack
-            url.includes('/app') ||  // Discord
-            url.includes('/k/') // Telegram
-          )
-
-          if (!isInitialLoad && !isAppPath) {
-            console.log('Opening external URL in browser:', url)
-            event.preventDefault()
-            shell.openExternal(url)
-          } else {
-            console.log('Allowing navigation:', url)
-          }
-        } catch (err) {
-          console.error('URL parsing error:', err)
-        }
-      }
-    })
-
-    contents.on('context-menu', (_, params) => {
-      const menu = new Menu()
-
-      if (params.selectionText && params.isEditable) {
-        menu.append(new MenuItem({
+  contents.on('context-menu', (_, params) => {
+    const menu = new Menu()
+    if (params.selectionText.trim() && params.isEditable) {
+      menu.append(
+        new MenuItem({
           label: 'Refine with AI',
-          click: async () => {
-            if (!geminiApiKey) {
-              console.log('No API Key set')
-              return
-            }
-
-            try {
-              const genAI = new GoogleGenerativeAI(geminiApiKey)
-              const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash-lite" })
-
-              const prompt = `Fix grammar and improve the following text, keeping it natural and concise. Return ONLY the improved text, no explanations:\n\n"${params.selectionText}"`
-
-              const result = await model.generateContent(prompt)
-              const response = result.response
-              const text = response.text()
-
-              if (text) {
-                // Insert the text into the webview
-                contents.insertText(text)
-              }
-            } catch (error) {
-              console.error('Gemini Refine Error:', error)
-            }
-          }
-        }))
-        menu.append(new MenuItem({ type: 'separator' }))
-      }
-
-      menu.append(new MenuItem({ role: 'copy' }))
-      menu.append(new MenuItem({ role: 'paste' }))
-      menu.append(new MenuItem({ role: 'cut' }))
-      menu.append(new MenuItem({ role: 'selectAll' }))
-
-      menu.popup()
-    })
-  }
-})
+          click: () => void refineSelection(ai, contents, params.selectionText),
+        }),
+      )
+      menu.append(new MenuItem({ type: 'separator' }))
+    }
+    menu.append(new MenuItem({ role: 'copy' }))
+    menu.append(new MenuItem({ role: 'paste' }))
+    menu.append(new MenuItem({ role: 'cut' }))
+    menu.append(new MenuItem({ role: 'selectAll' }))
+    menu.append(new MenuItem({ type: 'separator' }))
+    menu.append(new MenuItem({ label: `Reload ${service.label}`, click: () => void contents.loadURL(service.url) }))
+    menu.popup()
+  })
+}
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit()
-    win = null
-  }
+  if (process.platform !== 'darwin') app.quit()
 })
 
 app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) {
-    createWindow()
-  }
+  if (app.isReady() && BrowserWindow.getAllWindows().length === 0) createWindow()
 })
 
-app.whenReady().then(createWindow)
+void app.whenReady().then(() => {
+  prepareServiceSessions()
+  const ai = registerIpc()
+  app.on('web-contents-created', (_, contents) => {
+    contents.setWindowOpenHandler(({ url }) => {
+      openExternal(url)
+      return { action: 'deny' }
+    })
+    if (contents.getType() === 'webview') setUpWebview(contents, ai)
+  })
+  createWindow()
+})

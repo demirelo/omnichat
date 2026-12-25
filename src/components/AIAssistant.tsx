@@ -1,80 +1,65 @@
 import React from 'react';
-import { Send, Bot, Copy, User, Loader2, AlertCircle, RefreshCw } from 'lucide-react';
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { Send, Bot, Copy, Loader2, AlertCircle, RefreshCw } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { aiAgent } from '../services/AIAgent';
+import type { AIResult, ChatTurn } from '../../shared/api';
+import { memoryService } from '../services/MemoryService';
 
 interface AIAssistantProps {
-    userName?: string;
-    apiKey?: string;
+    userName: string;
+    hasApiKey: boolean;
 }
 
-export const AIAssistant: React.FC<AIAssistantProps> = ({ userName, apiKey }) => {
+interface DisplayMessage {
+    role: 'user' | 'assistant' | 'error';
+    content: string;
+}
+
+// An error is for the user to see. The model does not get it, nor the question that failed.
+const toTurns = (messages: DisplayMessage[]) =>
+    messages.filter((message, index): message is ChatTurn =>
+        message.role !== 'error' && messages[index + 1]?.role !== 'error');
+
+export const AIAssistant: React.FC<AIAssistantProps> = ({ userName, hasApiKey }) => {
     const [input, setInput] = React.useState('');
-    const [messages, setMessages] = React.useState<{ role: 'user' | 'assistant' | 'error'; content: string }[]>([
-        { role: 'assistant', content: `Hello${userName ? ' ' + userName : ''}! I'm your AI assistant powered by Gemini. How can I help you today?` }
-    ]);
+    const [messages, setMessages] = React.useState<DisplayMessage[]>([]);
     const [isTyping, setIsTyping] = React.useState(false);
+    const endRef = React.useRef<HTMLDivElement>(null);
 
-    const handleSend = async () => {
-        if (!input.trim()) return;
-        if (!apiKey) {
-            setMessages(prev => [...prev, { role: 'user', content: input }, { role: 'error', content: 'Please set your Gemini API Key in Settings to use the AI.' }]);
-            setInput('');
-            return;
-        }
+    React.useEffect(() => {
+        endRef.current?.scrollIntoView({ block: 'end' });
+    }, [messages, isTyping]);
 
-        const userMessage = input;
-        setMessages(prev => [...prev, { role: 'user', content: userMessage }]);
-        setInput('');
+    const ask = async (request: () => Promise<AIResult>, title = '') => {
         setIsTyping(true);
-
         try {
-            // Use the shared agent if initialized, or fallback to direct call (though agent should be init)
-            // For consistency, we should probably move all logic to AIAgent, but for now we keep direct chat here
-            // and use AIAgent for background tasks/summaries.
-            // Actually, let's use the agent for everything if possible, but the agent class I wrote
-            // is designed for background processing. Let's just use it for "Catch Up" for now.
-
-            const genAI = new GoogleGenerativeAI(apiKey);
-            const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash-lite" });
-
-            const result = await model.generateContent(userMessage);
-            const response = result.response;
-            const text = response.text();
-
-            setMessages(prev => [...prev, { role: 'assistant', content: text }]);
-
-            // Also feed this interaction to memory? 
-            // memoryService.addMessage('user', userMessage); // Optional
-
-        } catch (error: any) {
-            console.error("Gemini Error:", error);
-            const errorMessage = error.message || 'Unknown error occurred';
-            setMessages(prev => [...prev, { role: 'error', content: `Failed to get response from Gemini: ${errorMessage}. Please check your API key.` }]);
+            const result = await request();
+            setMessages(prev => [...prev, result.ok
+                ? { role: 'assistant', content: title + result.text }
+                : { role: 'error', content: result.error }]);
+        } catch (error) {
+            console.error('AI request failed:', error);
+            setMessages(prev => [...prev, { role: 'error', content: 'The AI request failed. Try again.' }]);
         } finally {
             setIsTyping(false);
         }
     };
 
-    React.useEffect(() => {
-        if (apiKey) {
-            aiAgent.init(apiKey);
-        }
-    }, [apiKey]);
+    const handleSend = () => {
+        const content = input.trim();
+        if (!content || isTyping) return;
+        const next: DisplayMessage[] = [...messages, { role: 'user', content }];
+        setMessages(next);
+        setInput('');
+        void ask(() => window.omnichat.chat(toTurns(next)));
+    };
 
-    const handleCatchUp = async () => {
-        if (!apiKey) return;
-        setIsTyping(true);
-        try {
-            const summary = await aiAgent.getSummary();
-            setMessages(prev => [...prev, { role: 'assistant', content: `**Catch Up Summary:**\n\n${summary}` }]);
-        } catch (err) {
-            setMessages(prev => [...prev, { role: 'error', content: 'Failed to generate summary.' }]);
-        } finally {
-            setIsTyping(false);
-        }
+    const handleCatchUp = () =>
+        void ask(() => window.omnichat.summarize(memoryService.getMessages()), '**Catch Up Summary:**\n\n');
+
+    const greeting: DisplayMessage = {
+        role: 'assistant',
+        content: `Hello${userName ? ' ' + userName : ''}! I'm your AI assistant powered by Gemini. How can I help you today?`,
     };
 
     return (
@@ -91,9 +76,9 @@ export const AIAssistant: React.FC<AIAssistantProps> = ({ userName, apiKey }) =>
                 </div>
                 <button
                     onClick={handleCatchUp}
-                    disabled={isTyping || !apiKey}
+                    disabled={isTyping || !hasApiKey}
                     className="flex items-center gap-2 px-3 py-1.5 bg-gray-800 hover:bg-gray-700 rounded-lg text-xs font-medium transition-colors border border-white/10 disabled:opacity-50"
-                    title="Summarize recent chats"
+                    title="Sends your recent messages to Gemini for a summary"
                 >
                     <RefreshCw size={14} />
                     Catch Up
@@ -101,7 +86,7 @@ export const AIAssistant: React.FC<AIAssistantProps> = ({ userName, apiKey }) =>
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-4">
-                {messages.map((msg, idx) => (
+                {[greeting, ...messages].map((msg, idx) => (
                     <div key={idx} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                         <div className={`max-w-[85%] rounded-2xl p-4 ${msg.role === 'user'
                             ? 'bg-blue-600 text-white rounded-tr-none'
@@ -115,14 +100,18 @@ export const AIAssistant: React.FC<AIAssistantProps> = ({ userName, apiKey }) =>
                                     <ReactMarkdown
                                         remarkPlugins={[remarkGfm]}
                                         components={{
-                                            a: ({ node, ...props }) => (
+                                            a: ({ href, children }) => (
                                                 <a
-                                                    {...props}
+                                                    href={href}
                                                     target="_blank"
                                                     rel="noopener noreferrer"
                                                     className="text-blue-400 hover:underline cursor-pointer"
-                                                />
-                                            )
+                                                >
+                                                    {children}
+                                                </a>
+                                            ),
+                                            // An image address can carry private text to another server.
+                                            img: ({ alt }) => <span>{alt}</span>,
                                         }}
                                     >
                                         {msg.content}
@@ -151,25 +140,28 @@ export const AIAssistant: React.FC<AIAssistantProps> = ({ userName, apiKey }) =>
                         </div>
                     </div>
                 )}
+                <div ref={endRef} />
             </div>
 
             <div className="p-4 border-t border-white/10 bg-gray-900/50 backdrop-blur-md">
                 <div className="relative">
                     <textarea
+                        aria-label="Message to the AI assistant"
                         value={input}
                         onChange={(e) => setInput(e.target.value)}
                         onKeyDown={(e) => {
-                            if (e.key === 'Enter' && !e.shiftKey) {
+                            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                                 e.preventDefault();
                                 handleSend();
                             }
                         }}
-                        placeholder={apiKey ? "Ask Gemini anything..." : "Please set API Key in Settings"}
+                        placeholder={hasApiKey ? "Ask Gemini anything..." : "Please set API Key in Settings"}
                         className="w-full bg-gray-800/50 border border-white/10 rounded-xl p-4 pr-12 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-pink-500/50 resize-none h-24"
                     />
                     <button
                         onClick={handleSend}
                         disabled={!input.trim() || isTyping}
+                        aria-label="Send"
                         className="absolute right-3 bottom-3 p-2 bg-pink-600 rounded-lg text-white hover:bg-pink-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                     >
                         <Send size={18} />

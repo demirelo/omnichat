@@ -1,8 +1,13 @@
 @import "tailwindcss";
+@plugin "@tailwindcss/typography";
 
 @layer utilities {
   .drag-region {
     -webkit-app-region: drag;
+  }
+
+  .no-scrollbar {
+    scrollbar-width: none;
   }
 
   .no-drag {

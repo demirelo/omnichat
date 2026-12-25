@@ -1,109 +1,56 @@
 
-export type Platform = 'slack' | 'discord' | 'telegram' | 'gmail' | 'generic';
+import type { ServiceId } from '../../shared/services';
 
-export const getScraperScript = (platform: string): string => {
-  const selectors = {
-    slack: {
-      container: '.c-virtual_list__scroll_container',
-      message: '.c-message__body',
-      sender: '.c-message__sender_link',
-      timestamp: '.c-timestamp__label'
-    },
-    discord: {
-      container: '[class^="scrollerInner"]', // Generic scroller class often used
-      message: '[id^="message-content"]',
-      sender: '[class^="username"]',
-      timestamp: 'time'
-    },
-    telegram: {
-      container: '.bubble-content-wrapper', // Needs verification, Telegram Web K/Z differ
-      message: '.message',
-      sender: '.peer-title',
-      timestamp: '.time'
-    },
-    gmail: {
-      container: '.UI', // Main container
-      message: '.zA', // Email row (unread/read)
-      sender: '.yP, .zF', // Sender name
-      timestamp: '.xW' // Date
-    },
-    generic: {
-      container: 'body',
-      message: '',
-      sender: '',
-      timestamp: ''
-    }
-  };
+const MESSAGE_PREFIX = '__OMNICHAT_MSG__:';
 
-  // We use a generic observer that looks for text additions
-  // This is a simplified version. For production, we'd need robust selectors.
+/** Reads a console line from a service page. Returns null if the line isn't a captured message. */
+export const parseScrapedMessage = (line: string): string | null => {
+  if (!line.startsWith(MESSAGE_PREFIX)) return null;
+  try {
+    const data = JSON.parse(line.slice(MESSAGE_PREFIX.length));
+    return typeof data?.content === 'string' ? data.content : null;
+  } catch {
+    return null;
+  }
+};
+
+// Only text inside these elements is a message.
+const MESSAGE_SELECTORS: Record<ServiceId, string> = {
+  slack: '.c-message__body',
+  discord: '[id^="message-content"]',
+  telegram: '.message',
+  gmail: '.zA', // A row in the list of emails.
+};
+
+export const getScraperScript = (service: ServiceId): string => {
   return `
     (() => {
-      console.log('[OmniChat] Injecting Scraper for ${platform}...');
-      
-      const sendToHost = (data) => {
-        // We use a special prefix to identify our messages in the console stream
-        console.log('__OMNICHAT_MSG__:' + JSON.stringify(data));
-      };
-
-      const selectors = ${JSON.stringify(selectors[platform as keyof typeof selectors] || selectors.generic)};
-      
-      let lastProcessedText = '';
-
-      const isMessageContent = (node) => {
-         if (!node) return false;
-         // If we have specific selectors, check them
-         if (selectors.message) {
-             if (node.nodeType === Node.ELEMENT_NODE) {
-                 if (node.matches(selectors.message) || node.closest(selectors.message)) return true;
-             }
-             if (node.nodeType === Node.TEXT_NODE) {
-                 if (node.parentElement && node.parentElement.closest(selectors.message)) return true;
-             }
-             return false;
-         }
-         return true; // Fallback for generic
-      };
+      const selector = ${JSON.stringify(MESSAGE_SELECTORS[service])};
+      let lastText = '';
 
       const processNode = (node) => {
-        // Filter out obvious UI noise if possible
-        if (node.nodeType === Node.ELEMENT_NODE) {
-            if (node.closest('nav') || node.closest('header') || node.closest('.sidebar')) return;
-        }
+        const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+        if (!element || !element.closest || element.closest('nav, header, .sidebar')) return;
 
-        if (!isMessageContent(node)) return;
+        // A page often adds a whole list at once, so look inside the new element too.
+        const messages = element.closest(selector)
+          ? [node]
+          : node === element ? Array.from(element.querySelectorAll(selector)) : [];
 
-        if (node.nodeType === Node.TEXT_NODE) {
-           // Text node added
-           const text = node.textContent?.trim();
-           if (text && text.length > 0 && text !== lastProcessedText) {
-             lastProcessedText = text;
-             sendToHost({ type: 'new_text', content: text, timestamp: Date.now() });
-           }
-        } else if (node.nodeType === Node.ELEMENT_NODE) {
-           // Element added, check its text content
-           const el = node;
-           const text = el.innerText?.trim();
-           if (text && text.length > 0 && text !== lastProcessedText) {
-              // Simple de-bouncing/de-duping
-              lastProcessedText = text;
-              sendToHost({ type: 'new_message', content: text, timestamp: Date.now() });
-           }
+        for (const message of messages) {
+          const text = (message.innerText || message.textContent || '').trim();
+          if (!text || text === lastText) continue;
+          lastText = text;
+          console.log(${JSON.stringify(MESSAGE_PREFIX)} + JSON.stringify({ content: text }));
         }
       };
 
-      const observer = new MutationObserver((mutations) => {
-        for (const mutation of mutations) {
-          for (const node of mutation.addedNodes) {
-            processNode(node);
-          }
-        }
-      });
+      new MutationObserver((mutations) => {
+        for (const mutation of mutations) mutation.addedNodes.forEach(processNode);
+      }).observe(document.body, { childList: true, subtree: true });
 
-      // Start observing the body for now, can be refined to specific containers
-      observer.observe(document.body, { childList: true, subtree: true });
-      
-      sendToHost({ type: 'status', content: 'Scraper active' });
+      // Messages that were on the page before this script started.
+      processNode(document.body);
     })();
   `;
 };
